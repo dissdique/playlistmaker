@@ -205,6 +205,32 @@
     font-weight:600;
     text-decoration:none;
   }
+  .frame-count{ font-size:12px; color:var(--muted); margin-bottom:4px; }
+  .songs-head{
+    font-family:'IBM Plex Mono',monospace;
+    font-size:12px; color:var(--amber);
+    margin:22px 0 10px;
+  }
+  .song-row{
+    display:flex; align-items:flex-start; gap:10px;
+    background:var(--surface2); border:1px solid var(--line);
+    border-radius:10px; padding:10px 12px; margin-bottom:8px;
+  }
+  .song-num{
+    font-family:'IBM Plex Mono',monospace;
+    font-size:11px; color:var(--amber);
+    padding-top:14px; min-width:20px;
+  }
+  .song-fields{ flex:1; min-width:0; display:flex; flex-direction:column; gap:6px; }
+  .song-fields input[type=text]{ margin-top:0; }
+  .remove-song{
+    background:none; border:none; color:var(--muted);
+    font-size:18px; padding:6px 4px; line-height:1;
+  }
+  .add-song{ margin-top:6px; }
+  .match-block{ margin-top:14px; }
+  .match-for{ font-family:'IBM Plex Mono',monospace; font-size:11px; color:var(--muted); }
+  .match-summary{ font-size:13px; color:var(--green); margin-top:12px; }
   .hidden{ display:none !important; }
 </style>
 </head>
@@ -228,12 +254,13 @@
   <div id="picker-panel">
     <div class="eyebrow">Step 2 — Select photos</div>
     <div id="dropzone">
-      Choose screenshots of songs from your gallery.<br>You can select several at once.
+      Choose screenshots of song lists from your gallery.<br>Each screenshot can hold many songs.
     </div>
     <input type="file" id="file-input" accept="image/*" multiple style="margin-top:12px;width:100%;">
-    <button id="scan-btn" class="btn-primary btn-block" style="margin-top:12px;" disabled>Read text from photos</button>
+    <button id="scan-btn" class="btn-primary btn-block" style="margin-top:12px;" disabled>Read songs from photos</button>
     <div id="status-bar"></div>
     <div id="frames"></div>
+    <div id="songs"></div>
   </div>
 
   <div id="playlist-panel" class="hidden">
@@ -261,6 +288,7 @@ const els = {
   fileInput: document.getElementById('file-input'),
   scanBtn: document.getElementById('scan-btn'),
   frames: document.getElementById('frames'),
+  songs: document.getElementById('songs'),
   statusBar: document.getElementById('status-bar'),
   playlistPanel: document.getElementById('playlist-panel'),
   searchBtn: document.getElementById('search-btn'),
@@ -269,8 +297,6 @@ const els = {
   createBtn: document.getElementById('create-btn'),
   createStatus: document.getElementById('create-status'),
 };
-
-let frameData = []; // {id, file, url, rawText, title, artist, matches:[], chosenUri}
 
 /* ---------------- PKCE helpers ---------------- */
 function base64url(buffer){
@@ -380,191 +406,378 @@ function renderConnectState(){
 })();
 
 /* ---------------- Photo selection + OCR ---------------- */
+let frameData = []; // {id, file, url, rawText}
+let songs = [];     // {id, frameId, title, artist, matches:[], chosenUri}
+let nextId = 1;
+
 els.fileInput.addEventListener('change', () => {
   const files = Array.from(els.fileInput.files || []);
-  frameData = files.map((file, i) => ({
-    id: i,
-    file,
-    url: URL.createObjectURL(file),
-    rawText: '',
-    title: '',
-    artist: '',
-    matches: [],
-    chosenUri: null,
-  }));
+  frameData = files.map(file => ({ id: nextId++, file, url: URL.createObjectURL(file), rawText: '' }));
+  songs = [];
+  els.results.innerHTML = '';
+  els.createBtn.disabled = true;
   els.scanBtn.disabled = frameData.length === 0;
   renderFrames();
+  renderSongs();
 });
+
+function escapeHtml(s){
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
 
 function renderFrames(){
   els.frames.innerHTML = '';
   frameData.forEach((f, idx) => {
+    const count = songs.filter(s => s.frameId === f.id).length;
     const div = document.createElement('div');
     div.className = 'frame';
     div.innerHTML = `
-      <button class="remove-frame" data-idx="${idx}" title="Remove">×</button>
+      <button class="remove-frame" data-id="${f.id}" title="Remove photo">×</button>
       <img src="${f.url}">
       <div class="frame-body">
         <div class="frame-num">FRAME ${String(idx+1).padStart(2,'0')}</div>
-        <label>Song title</label>
-        <input type="text" class="title-input" data-idx="${idx}" value="${f.title}" placeholder="${f.rawText ? '' : 'scan to auto-fill'}">
-        <label>Artist</label>
-        <input type="text" class="artist-input" data-idx="${idx}" value="${f.artist}" placeholder="${f.rawText ? '' : 'scan to auto-fill'}">
-        ${f.rawText ? `<button class="toggle-raw" data-idx="${idx}">show raw text read from photo</button>
-        <div class="ocr-raw" id="raw-${idx}">${escapeHtml(f.rawText)}</div>` : ''}
+        <div class="frame-count">${f.rawText ? count + (count === 1 ? ' song found' : ' songs found') : 'not scanned yet'}</div>
+        ${f.rawText ? `<button class="toggle-raw" data-id="${f.id}">show raw text read from photo</button>
+        <div class="ocr-raw" id="raw-${f.id}">${escapeHtml(f.rawText)}</div>` : ''}
       </div>
     `;
     els.frames.appendChild(div);
   });
 
-  els.frames.querySelectorAll('.remove-frame').forEach(b => b.addEventListener('click', e => {
-    const i = Number(e.target.dataset.idx);
-    frameData.splice(i, 1);
+  els.frames.querySelectorAll('.remove-frame').forEach(b => b.addEventListener('click', () => {
+    const id = Number(b.dataset.id);
+    frameData = frameData.filter(f => f.id !== id);
+    songs = songs.filter(s => s.frameId !== id);
+    els.scanBtn.disabled = frameData.length === 0;
     renderFrames();
+    renderSongs();
   }));
-  els.frames.querySelectorAll('.title-input').forEach(inp => inp.addEventListener('input', e => {
-    frameData[Number(e.target.dataset.idx)].title = e.target.value;
-  }));
-  els.frames.querySelectorAll('.artist-input').forEach(inp => inp.addEventListener('input', e => {
-    frameData[Number(e.target.dataset.idx)].artist = e.target.value;
-  }));
-  els.frames.querySelectorAll('.toggle-raw').forEach(b => b.addEventListener('click', e => {
-    document.getElementById('raw-' + e.target.dataset.idx).classList.toggle('show');
+  els.frames.querySelectorAll('.toggle-raw').forEach(b => b.addEventListener('click', () => {
+    document.getElementById('raw-' + b.dataset.id).classList.toggle('show');
   }));
 }
 
-function escapeHtml(s){
-  return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function renderSongs(){
+  els.songs.innerHTML = '';
+  els.playlistPanel.classList.toggle('hidden', songs.length === 0);
+  if(songs.length === 0 && frameData.every(f => !f.rawText)) return;
+
+  const head = document.createElement('div');
+  head.className = 'songs-head';
+  head.textContent = songs.length
+    ? `${songs.length} ${songs.length === 1 ? 'song' : 'songs'} — fix any that were misread, or remove them`
+    : 'No songs found. Add them by hand below.';
+  els.songs.appendChild(head);
+
+  songs.forEach((s, i) => {
+    const row = document.createElement('div');
+    row.className = 'song-row';
+    row.innerHTML = `
+      <div class="song-num">${String(i+1).padStart(2,'0')}</div>
+      <div class="song-fields">
+        <input type="text" class="title-input" value="${escapeHtml(s.title)}" placeholder="Song title">
+        <input type="text" class="artist-input" value="${escapeHtml(s.artist)}" placeholder="Artist">
+      </div>
+      <button class="remove-song" title="Remove song">×</button>
+    `;
+    row.querySelector('.title-input').addEventListener('input', e => { s.title = e.target.value; });
+    row.querySelector('.artist-input').addEventListener('input', e => { s.artist = e.target.value; });
+    row.querySelector('.remove-song').addEventListener('click', () => {
+      songs = songs.filter(x => x.id !== s.id);
+      renderSongs();
+      renderFrames();
+    });
+    els.songs.appendChild(row);
+  });
+
+  const add = document.createElement('button');
+  add.className = 'btn-secondary btn-block add-song';
+  add.textContent = '+ Add a song';
+  add.addEventListener('click', () => {
+    songs.push({ id: nextId++, frameId: null, title: '', artist: '', matches: [], chosenUri: null });
+    renderSongs();
+  });
+  els.songs.appendChild(add);
 }
 
-// Naive guess: first non-empty line = title, next non-empty line = artist.
-// Screenshots vary a lot (Spotify share cards, Shazam, Apple Music, texts),
-// so this is a starting guess — always editable above before searching.
-function guessTitleArtist(text){
-  const lines = text.split('\n').map(l => l.trim()).filter(l => l.length > 1);
-  return { title: lines[0] || '', artist: lines[1] || '' };
+/* ---------------- Turning OCR text into songs ---------------- */
+// <parser>
+const NUM_RE = /^\s*\d{1,3}\s*[.)]\s+(.*)$/;
+const SEP_RE = /\s[-–—]\s/;
+const JUNK_RE = /[@+<>{}\[\]_|=~#]/;
+
+function cleanLine(s){
+  return s.replace(/[’‘]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim();
+}
+
+// "Title - Artist" -> {title, artist}. Splits on the LAST dash so titles that
+// contain a dash still work (artist names almost never do).
+function splitEntry(raw){
+  const entry = raw.replace(/^[|!]\s+/, 'I ').trim();   // OCR often reads a leading "I" as "|"
+  let last = null;
+  for(const m of entry.matchAll(/\s[-–—]\s/g)) last = m;
+  if(!last) return { title: entry, artist: '' };
+  return {
+    title: entry.slice(0, last.index).trim(),
+    artist: entry.slice(last.index + last[0].length).trim()
+  };
+}
+
+// Handles numbered lists ("1. Title - Artist", long ones wrapping onto the next
+// line), plain "Title - Artist" lines, and finally the old "line 1 = title,
+// line 2 = artist" layout used by single-song screenshots.
+function parseSongs(text){
+  const lines = text.split(/\r?\n/).map(cleanLine);   // blank lines kept on purpose
+  const numberedCount = lines.filter(l => NUM_RE.test(l)).length;
+
+  if(numberedCount >= 2){
+    const entries = [];
+    let cur = null, wraps = 0;
+    for(const l of lines){
+      const m = l.match(NUM_RE);
+      if(m){ if(cur) entries.push(cur); cur = m[1]; wraps = 0; continue; }
+      if(!cur) continue;
+      if(!l){ entries.push(cur); cur = null; continue; }      // blank line ends an entry
+      const maxWraps = SEP_RE.test(cur) ? 1 : 2;
+      if(wraps < maxWraps && !JUNK_RE.test(l)){ cur += ' ' + l; wraps++; }
+      else { entries.push(cur); cur = null; }                   // anything else = app UI text, not a song
+    }
+    if(cur) entries.push(cur);
+    return entries.map(splitEntry).filter(s => s.title);
+  }
+
+  const sepLines = lines.filter(l => SEP_RE.test(l.replace(NUM_RE, '$1')) && !JUNK_RE.test(l));
+  if(sepLines.length >= 1){
+    return sepLines.map(l => splitEntry(l.replace(NUM_RE, '$1').replace(/^[•*·]\s*/, ''))).filter(s => s.title);
+  }
+
+  const plain = lines.filter(l => l.length > 1);
+  return plain.length ? [{ title: plain[0], artist: plain[1] || '' }] : [];
+}
+// </parser>
+
+/* Light-on-dark screenshots confuse OCR, so: upscale small images, flip dark
+   ones to dark-on-light, and stretch the contrast. */
+async function preprocess(file){
+  try{
+    const bmp = await createImageBitmap(file);
+    const scale = Math.min(2, Math.max(1, 1500 / bmp.width));
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * scale);
+    c.height = Math.round(bmp.height * scale);
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(bmp, 0, 0, c.width, c.height);
+    const img = ctx.getImageData(0, 0, c.width, c.height);
+    const d = img.data, n = d.length / 4;
+    const gray = new Uint8ClampedArray(n);
+    let sum = 0;
+    for(let i = 0; i < n; i++){
+      const g = Math.round(0.299*d[4*i] + 0.587*d[4*i+1] + 0.114*d[4*i+2]);
+      gray[i] = g; sum += g;
+    }
+    const invert = (sum / n) < 128;
+    const hist = new Uint32Array(256);
+    for(let i = 0; i < n; i++){
+      if(invert) gray[i] = 255 - gray[i];
+      hist[gray[i]]++;
+    }
+    let lo = 0, hi = 255, acc = 0;
+    for(let v = 0; v < 256; v++){ acc += hist[v]; if(acc >= n*0.02){ lo = v; break; } }
+    acc = 0;
+    for(let v = 255; v >= 0; v--){ acc += hist[v]; if(acc >= n*0.02){ hi = v; break; } }
+    const span = Math.max(hi - lo, 1);
+    const stretch = span >= 20;
+    for(let i = 0; i < n; i++){
+      let g = gray[i];
+      if(stretch) g = Math.max(0, Math.min(255, (g - lo) * 255 / span));
+      d[4*i] = d[4*i+1] = d[4*i+2] = g;
+      d[4*i+3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+    return c;
+  }catch(err){
+    return file;   // fall back to the untouched image
+  }
 }
 
 els.scanBtn.addEventListener('click', async () => {
   els.scanBtn.disabled = true;
+  songs = [];
+  let worker = null;
+  try{
+    els.statusBar.innerHTML = '<span class="developing">Loading text reader…</span>';
+    worker = await Tesseract.createWorker('eng');
+    await worker.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1' });
+  }catch(err){
+    els.statusBar.textContent = 'Could not load the text reader: ' + err;
+    els.scanBtn.disabled = false;
+    return;
+  }
+
   for(let i = 0; i < frameData.length; i++){
-    els.statusBar.innerHTML = `<span class="developing">Developing frame ${i+1} of ${frameData.length}…</span>`;
+    const f = frameData[i];
+    els.statusBar.innerHTML = `<span class="developing">Reading frame ${i+1} of ${frameData.length}…</span>`;
     try{
-      const { data: { text } } = await Tesseract.recognize(frameData[i].file, 'eng');
-      frameData[i].rawText = text.trim();
-      const guess = guessTitleArtist(frameData[i].rawText);
-      frameData[i].title = guess.title;
-      frameData[i].artist = guess.artist;
+      const input = await preprocess(f.file);
+      const { data: { text } } = await worker.recognize(input);
+      f.rawText = text.trim() || '(no text found)';
+      parseSongs(text).forEach(s => songs.push({
+        id: nextId++, frameId: f.id, title: s.title, artist: s.artist, matches: [], chosenUri: null
+      }));
     }catch(err){
-      frameData[i].rawText = '(could not read text from this image)';
+      f.rawText = '(could not read text from this image)';
     }
     renderFrames();
+    renderSongs();
   }
-  els.statusBar.textContent = 'Done. Check and fix the title/artist fields below, then continue.';
+  try{ await worker.terminate(); }catch(e){}
+
+  els.statusBar.textContent = songs.length
+    ? `Done — found ${songs.length} ${songs.length === 1 ? 'song' : 'songs'}. Check the list below, then search Spotify.`
+    : 'Done, but no songs were found. You can add them by hand below.';
   els.scanBtn.disabled = false;
+  renderSongs();
   els.playlistPanel.classList.remove('hidden');
 });
 
 /* ---------------- Spotify search + playlist creation ---------------- */
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function spotifyFetch(url, token, options = {}){
+  const opts = { ...options, headers: { Authorization: `Bearer ${token}`, ...(options.headers || {}) } };
+  let res = await fetch(url, opts);
+  if(res.status === 429){                       // rate limited: wait once, then retry
+    const wait = Math.min(Number(res.headers.get('Retry-After')) || 2, 10);
+    await sleep(wait * 1000);
+    res = await fetch(url, opts);
+  }
+  const raw = await res.text();
+  let data = null;
+  try{ data = JSON.parse(raw); }catch(e){}
+  return { res, raw, data };
+}
+
+function primaryArtist(artist){
+  return artist.split(/\s+(?:ft\.?|feat\.?|featuring|&|x)\s+|\s*,\s*/i)[0].trim();
+}
+function baseTitle(title){
+  return title.replace(/\s*[\(\[][^)\]]*\b(?:feat|ft)\b[^)\]]*[\)\]]/i, '').replace(/"/g, '').trim();
+}
+
+async function searchSong(s, token){
+  const title = baseTitle(s.title);
+  const artist = primaryArtist(s.artist);
+  const strictQ = artist ? `track:"${title}" artist:"${artist}"` : `track:"${title}"`;
+  const looseQ = `${title} ${s.artist}`.trim();
+  for(const q of [strictQ, looseQ]){
+    const { res, raw, data } = await spotifyFetch(
+      `https://api.spotify.com/v1/search?q=${encodeURIComponent(q)}&type=track&limit=5`, token);
+    if(res.status === 401) return { error: 'expired' };
+    if(!data) return { error: `Spotify sent back something unexpected (status ${res.status}): ${raw.slice(0, 200)}` };
+    if(data.error) return { error: data.error.message || `status ${res.status}` };
+    const items = (data.tracks && data.tracks.items) || [];
+    if(items.length) return { items };
+  }
+  return { items: [] };
+}
+
 els.searchBtn.addEventListener('click', async () => {
   els.results.innerHTML = '';
+  els.createBtn.disabled = true;
 
   if(!isConnected()){
     els.results.innerHTML = '<div class="no-match">Not connected to Spotify yet — tap "Connect to Spotify" above first.</div>';
     return;
   }
-
-  const withTitle = frameData.filter(f => f.title && f.title.trim());
-  if(withTitle.length === 0){
-    els.results.innerHTML = '<div class="no-match">No song titles to search yet. Select photos, tap "Read text from photos", then check the title/artist fields before searching.</div>';
+  const todo = songs.filter(s => s.title && s.title.trim());
+  if(todo.length === 0){
+    els.results.innerHTML = '<div class="no-match">No song titles to search yet. Select photos and tap "Read text from photos", or add songs by hand.</div>';
     return;
   }
 
   els.searchBtn.disabled = true;
-  const originalLabel = els.searchBtn.textContent;
-  els.searchBtn.textContent = 'Searching…';
+  const label = els.searchBtn.textContent;
 
-  let token;
-  try{
-    token = await getValidToken();
-  }catch(err){
-    els.results.innerHTML = `<div class="no-match">Could not refresh your Spotify session: ${escapeHtml(String(err))}. Try tapping "Connect to Spotify" again.</div>`;
-    els.searchBtn.disabled = false;
-    els.searchBtn.textContent = originalLabel;
-    return;
-  }
-
+  let token = null;
+  try{ token = await getValidToken(); }catch(err){}
   if(!token){
     els.results.innerHTML = '<div class="no-match">Your Spotify session expired. Tap "Connect to Spotify" above to sign in again.</div>';
     els.searchBtn.disabled = false;
-    els.searchBtn.textContent = originalLabel;
     return;
   }
 
-  for(const f of frameData){
-    if(!f.title || !f.title.trim()){
-      const wrap = document.createElement('div');
-      wrap.innerHTML = `<div class="no-match">Frame ${String(frameData.indexOf(f)+1).padStart(2,'0')}: no title entered, skipped.</div>`;
-      els.results.appendChild(wrap);
-      continue;
-    }
+  let found = 0;
+  for(let i = 0; i < todo.length; i++){
+    const s = todo[i];
+    els.searchBtn.textContent = `Searching ${i+1} of ${todo.length}…`;
+    s.matches = []; s.chosenUri = null;
     try{
-      const q = encodeURIComponent(`track:${f.title} artist:${f.artist}`.trim());
-      const res = await fetch(`https://api.spotify.com/v1/search?q=${q}&type=track&limit=5`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      const rawText = await res.text();
-      let data;
-      try{
-        data = JSON.parse(rawText);
-      }catch(parseErr){
-        els.results.innerHTML += `<div class="no-match">Got a non-JSON response for "${escapeHtml(f.title)}" (status ${res.status}). Raw response start:<br><span style="font-family:'IBM Plex Mono',monospace;font-size:11px;">${escapeHtml(rawText.slice(0,300))}</span></div>`;
-        continue;
-      }
-      if(res.status === 401){
-        els.results.innerHTML += '<div class="no-match">Spotify session expired mid-search. Tap "Connect to Spotify" again and retry.</div>';
+      const r = await searchSong(s, token);
+      if(r.error === 'expired'){
+        els.results.insertAdjacentHTML('beforeend', '<div class="no-match">Spotify session expired mid-search. Tap "Connect to Spotify" again and retry.</div>');
         break;
       }
-      if(data.error){
-        els.results.innerHTML += `<div class="no-match">Spotify error for "${escapeHtml(f.title)}": ${escapeHtml(data.error.message || 'unknown error')}</div>`;
+      if(r.error){
+        els.results.insertAdjacentHTML('beforeend', `<div class="no-match">Spotify error for "${escapeHtml(s.title)}": ${escapeHtml(r.error)}</div>`);
         continue;
       }
-      f.matches = (data.tracks && data.tracks.items) || [];
-      f.chosenUri = f.matches[0] ? f.matches[0].uri : null;
-      renderMatch(f);
+      s.matches = r.items;
+      s.chosenUri = r.items[0] ? r.items[0].uri : null;
+      if(s.chosenUri) found++;
     }catch(err){
-      els.results.innerHTML += `<div class="no-match">Network error searching for "${escapeHtml(f.title)}": ${escapeHtml(String(err))}</div>`;
+      els.results.insertAdjacentHTML('beforeend', `<div class="no-match">Network error searching for "${escapeHtml(s.title)}": ${escapeHtml(String(err))}</div>`);
+      continue;
     }
+    renderMatch(s, songs.indexOf(s));
   }
 
   els.searchBtn.disabled = false;
-  els.searchBtn.textContent = originalLabel;
-  els.createBtn.disabled = !frameData.some(f => f.chosenUri);
+  els.searchBtn.textContent = label;
+  els.results.insertAdjacentHTML('afterbegin', `<div class="match-summary">Matched ${found} of ${todo.length}. Use the dropdown under a song to pick a different version or skip it.</div>`);
+  updateCreateButton();
 });
 
-function renderMatch(f){
+function updateCreateButton(){
+  els.createBtn.disabled = !songs.some(s => s.chosenUri);
+}
+
+function renderMatch(s, idx){
   const wrap = document.createElement('div');
-  if(f.matches.length === 0){
-    wrap.innerHTML = `<div class="no-match">No Spotify match found for "${escapeHtml(f.title)}"${f.artist ? ' — ' + escapeHtml(f.artist) : ''}. Edit the fields above and search again.</div>`;
+  wrap.className = 'match-block';
+  const heading = `<div class="match-for">${String(idx+1).padStart(2,'0')} · ${escapeHtml(s.title)}${s.artist ? ' — ' + escapeHtml(s.artist) : ''}</div>`;
+  if(s.matches.length === 0){
+    wrap.innerHTML = heading + '<div class="no-match">No Spotify match found. Edit the song above and search again.</div>';
   } else {
-    const top = f.matches[0];
-    const artistNames = top.artists.map(a => a.name).join(', ');
-    const art = top.album.images[2] ? top.album.images[2].url : (top.album.images[0] ? top.album.images[0].url : '');
-    let optionsHtml = f.matches.map((m, i) =>
-      `<option value="${i}">${escapeHtml(m.name)} — ${escapeHtml(m.artists.map(a=>a.name).join(', '))}</option>`
-    ).join('');
-    wrap.innerHTML = `
+    const top = s.matches[0];
+    const art = (top.album.images[2] || top.album.images[0] || {}).url || '';
+    const options = s.matches.map((m, i) =>
+      `<option value="${i}">${escapeHtml(m.name)} — ${escapeHtml(m.artists.map(a => a.name).join(', '))}</option>`
+    ).join('') + '<option value="skip">Skip this song</option>';
+    wrap.innerHTML = heading + `
       <div class="match-card">
         <img src="${art}">
         <div>
           <div class="match-title">${escapeHtml(top.name)}</div>
-          <div class="match-artist">${escapeHtml(artistNames)}</div>
+          <div class="match-artist">${escapeHtml(top.artists.map(a => a.name).join(', '))}</div>
         </div>
       </div>
-      <select data-uri-holder="${f.id}">${optionsHtml}</select>
+      <select>${options}</select>
     `;
+    const card = wrap.querySelector('.match-card');
     wrap.querySelector('select').addEventListener('change', e => {
-      f.chosenUri = f.matches[Number(e.target.value)].uri;
+      if(e.target.value === 'skip'){
+        s.chosenUri = null;
+        card.style.opacity = '0.35';
+      } else {
+        const m = s.matches[Number(e.target.value)];
+        s.chosenUri = m.uri;
+        card.style.opacity = '1';
+        card.querySelector('.match-title').textContent = m.name;
+        card.querySelector('.match-artist').textContent = m.artists.map(a => a.name).join(', ');
+        const a = (m.album.images[2] || m.album.images[0] || {}).url || '';
+        card.querySelector('img').src = a;
+      }
+      updateCreateButton();
     });
   }
   els.results.appendChild(wrap);
@@ -573,27 +786,41 @@ function renderMatch(f){
 els.createBtn.addEventListener('click', async () => {
   els.createBtn.disabled = true;
   els.createStatus.textContent = 'Creating playlist…';
-  const token = await getValidToken();
-  const meRes = await fetch('https://api.spotify.com/v1/me', { headers: { Authorization: `Bearer ${token}` }});
-  const me = await meRes.json();
-  const name = els.playlistName.value.trim() || 'Screenshots Mix';
+  const fail = msg => { els.createStatus.textContent = msg; els.createBtn.disabled = false; };
 
-  const plRes = await fetch(`https://api.spotify.com/v1/users/${me.id}/playlists`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, description: 'Built from gallery screenshots.', public: false })
-  });
-  const playlist = await plRes.json();
+  try{
+    const token = await getValidToken();
+    if(!token) return fail('Your Spotify session expired. Tap "Connect to Spotify" above and try again.');
+    const name = els.playlistName.value.trim() || 'Screenshots Mix';
 
-  const uris = frameData.filter(f => f.chosenUri).map(f => f.chosenUri);
-  if(uris.length){
-    await fetch(`https://api.spotify.com/v1/playlists/${playlist.id}/tracks`, {
+    // Spotify's Feb 2026 API: POST /me/playlists (the old /users/{id}/playlists is gone)
+    const created = await spotifyFetch('https://api.spotify.com/v1/me/playlists', token, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ uris })
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, description: 'Built from gallery screenshots.', public: false })
     });
+    if(!created.res.ok || !created.data || !created.data.id){
+      return fail(`Could not create the playlist (status ${created.res.status}): ${created.raw.slice(0, 200)}`);
+    }
+    const playlist = created.data;
+
+    // ...and POST /playlists/{id}/items (replaces /tracks). Max 100 per request.
+    const uris = songs.filter(s => s.chosenUri).map(s => s.chosenUri);
+    for(let i = 0; i < uris.length; i += 100){
+      const added = await spotifyFetch(`https://api.spotify.com/v1/playlists/${playlist.id}/items`, token, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uris: uris.slice(i, i + 100) })
+      });
+      if(!added.res.ok){
+        return fail(`Playlist was created but adding songs failed (status ${added.res.status}): ${added.raw.slice(0, 200)}`);
+      }
+    }
+    const url = (playlist.external_urls && playlist.external_urls.spotify) || '#';
+    els.createStatus.innerHTML = `Done — added ${uris.length} songs. <a class="playlist-link" href="${url}" target="_blank">Open "${escapeHtml(name)}" in Spotify</a>`;
+  }catch(err){
+    fail('Something went wrong: ' + err);
   }
-  els.createStatus.innerHTML = `Done — <a class="playlist-link" href="${playlist.external_urls.spotify}" target="_blank">open "${escapeHtml(name)}" in Spotify</a>`;
 });
 </script>
 </body>
